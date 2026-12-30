@@ -1379,6 +1379,41 @@ function payment_wallet_move($userId, $delta)
     return $u && deductBalance($u, -$delta) ? 'ok' : 'low';
 }
 
+/**
+ * Creates a single-use ZEUS activation code after a VPN account has been
+ * successfully provisioned. Only the SHA-256 digest is stored in the database.
+ */
+function zeusIssueActivationCode(string $invoiceId): ?string
+{
+    global $pdo;
+
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $bytes = random_bytes(10);
+    $code = '';
+    for ($i = 0; $i < 10; $i++) {
+        $code .= $alphabet[ord($bytes[$i]) % strlen($alphabet)];
+    }
+
+    $hash = hash('sha256', $code);
+    $expiresAt = date('Y-m-d H:i:s', time() + 48 * 3600);
+
+    try {
+        $stmt = $pdo->prepare(
+            "INSERT IGNORE INTO zeus_activation (id_invoice, code_hash, expires_at, created_at)
+             VALUES (:invoice, :hash, :expires, NOW())"
+        );
+        $stmt->execute([
+            ':invoice' => $invoiceId,
+            ':hash' => $hash,
+            ':expires' => $expiresAt,
+        ]);
+        return $stmt->rowCount() === 1 ? $code : null;
+    } catch (Throwable $e) {
+        error_log('[ZEUS] activation issuance failed: ' . $e->getMessage());
+        return null;
+    }
+}
+
 function DirectPayment($order_id, $image = 'images.jpg')
 {
     global $pdo, $ManagePanel, $textbotlang, $keyboardextendfnished, $keyboard, $Confirm_pay, $from_id, $message_id;
@@ -1494,6 +1529,16 @@ function DirectPayment($order_id, $image = 'images.jpg')
             }
             return;
         }
+        $zeusCode = zeusIssueActivationCode((string) $get_invoice['id_invoice']);
+        if ($zeusCode !== null) {
+            sendmessage(
+                $Balance_id['id'],
+                "⚡ <b>کد فعال‌سازی ZEUS VPN</b>\n\nکد شما: <code>{$zeusCode}</code>\n\nاین کد فقط یک‌بار و برای اتصال اولین دستگاه قابل استفاده است و تا ۴۸ ساعت اعتبار دارد. آن را در اختیار دیگران قرار ندهید.",
+                null,
+                'HTML'
+            );
+        }
+
         $Shoppinginfo = json_encode([
             'inline_keyboard' => [
                 [
