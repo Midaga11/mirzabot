@@ -1398,12 +1398,19 @@ function zeusIssueActivationCode(string $invoiceId): ?string
     $expiresAt = date('Y-m-d H:i:s', time() + 48 * 3600);
 
     try {
+        $owner = $pdo->prepare('SELECT id_user FROM invoice WHERE id_invoice = ? LIMIT 1');
+        $owner->execute([$invoiceId]);
+        $userId = $owner->fetchColumn();
+        if ($userId === false || $userId === null || $userId === '') {
+            return null;
+        }
         $stmt = $pdo->prepare(
-            "INSERT IGNORE INTO zeus_activation (id_invoice, code_hash, expires_at, created_at)
-             VALUES (:invoice, :hash, :expires, NOW())"
+            "INSERT IGNORE INTO zeus_activation (id_invoice, id_user, code_hash, expires_at, created_at)
+             VALUES (:invoice, :user_id, :hash, :expires, NOW())"
         );
         $stmt->execute([
             ':invoice' => $invoiceId,
+            ':user_id' => (string) $userId,
             ':hash' => $hash,
             ':expires' => $expiresAt,
         ]);
