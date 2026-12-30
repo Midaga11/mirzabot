@@ -10,6 +10,7 @@ return [
     'product',
     'invoice',
     'zeus_activation',
+    'zeus_device',
     'payment_report',
     'discount',
     'giftcodeconsumed',
