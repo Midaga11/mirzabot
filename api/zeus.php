@@ -55,6 +55,21 @@ function zeusRedeem(PDO $pdo, array $data): void
             zeusResponse(false, 'کد فعال‌سازی نامعتبر، منقضی یا قبلاً استفاده شده است.', [], 403);
         }
 
+        if (empty($activation['id_user'])) {
+            $pdo->rollBack();
+            zeusResponse(false, 'مالک این کد مشخص نیست.', [], 403);
+        }
+        $deviceStmt = $pdo->prepare('SELECT device_hash FROM zeus_device WHERE id_user = ? FOR UPDATE');
+        $deviceStmt->execute([(string)$activation['id_user']]);
+        $boundDevice = $deviceStmt->fetchColumn();
+        if ($boundDevice === false) {
+            $bind = $pdo->prepare('INSERT INTO zeus_device (id_user, device_hash, created_at) VALUES (?, ?, NOW())');
+            $bind->execute([(string)$activation['id_user'], $deviceHash]);
+        } elseif (!hash_equals((string)$boundDevice, $deviceHash)) {
+            $pdo->rollBack();
+            zeusResponse(false, 'این حساب قبلاً به دستگاه دیگری متصل شده است.', [], 403);
+        }
+
         $expires = date('Y-m-d H:i:s', time() + 90 * 86400);
         $update = $pdo->prepare('UPDATE zeus_activation SET redeemed_at = NOW(), device_hash = ?, token_hash = ?, token_expires_at = ? WHERE id_invoice = ? AND redeemed_at IS NULL');
         $update->execute([$deviceHash, $tokenHash, $expires, $activation['id_invoice']]);
