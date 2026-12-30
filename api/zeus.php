@@ -47,7 +47,7 @@ function zeusRedeem(PDO $pdo, array $data): void
 
     try {
         $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT id_invoice, expires_at, redeemed_at FROM zeus_activation WHERE code_hash = ? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT id_invoice, id_user, expires_at, redeemed_at FROM zeus_activation WHERE code_hash = ? FOR UPDATE');
         $stmt->execute([$codeHash]);
         $activation = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$activation || $activation['redeemed_at'] !== null || strtotime($activation['expires_at']) < time()) {
@@ -63,7 +63,7 @@ function zeusRedeem(PDO $pdo, array $data): void
             zeusResponse(false, 'این کد قبلاً فعال شده است.', [], 409);
         }
         $pdo->commit();
-        zeusResponse(true, 'فعال‌سازی انجام شد.', ['access_token' => $token, 'token_type' => 'Bearer', 'expires_at' => $expires]);
+        zeusResponse(true, 'فعال‌سازی انجام شد.', ['access_token' => $token, 'token_type' => 'Bearer', 'expires_at' => $expires, 'device_bound' => true]);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('[ZEUS] redeem error: ' . $e->getMessage());
@@ -74,43 +74,44 @@ function zeusRedeem(PDO $pdo, array $data): void
 function zeusServers(PDO $pdo): void
 {
     $token = zeusBearer();
-    if ($token === null) {
-        zeusResponse(false, 'توکن معتبر ارسال نشده است.', [], 401);
+    $device = trim((string)($_SERVER['HTTP_X_ZEUS_DEVICE'] ?? ''));
+    if ($token === null || strlen($device) < 16 || strlen($device) > 128) {
+        zeusResponse(false, 'توکن یا شناسه دستگاه معتبر ارسال نشده است.', [], 401);
     }
 
-    $stmt = $pdo->prepare('SELECT id_invoice FROM zeus_activation WHERE token_hash = ? AND token_expires_at > NOW() LIMIT 1');
+    $stmt = $pdo->prepare('SELECT id_user, device_hash FROM zeus_activation WHERE token_hash = ? AND token_expires_at > NOW() LIMIT 1');
     $stmt->execute([hash('sha256', $token)]);
-    $invoiceId = $stmt->fetchColumn();
-    if (!$invoiceId) {
-        zeusResponse(false, 'نشست معتبر نیست؛ دوباره فعال‌سازی کنید.', [], 401);
+    $auth = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$auth || empty($auth['id_user']) || empty($auth['device_hash']) || !hash_equals($auth['device_hash'], hash('sha256', $device))) {
+        zeusResponse(false, 'نشست معتبر نیست یا این دستگاه مجاز نیست.', [], 401);
     }
 
-    $invoiceStmt = $pdo->prepare("SELECT id_invoice, username, Service_location, name_product, Volume, Service_time, Status FROM invoice WHERE id_invoice = ? AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold') LIMIT 1");
-    $invoiceStmt->execute([$invoiceId]);
-    $invoice = $invoiceStmt->fetch(PDO::FETCH_ASSOC);
-    if (!$invoice) {
-        zeusResponse(true, 'سرویسی برای این حساب پیدا نشد.', ['servers' => []]);
-    }
+    $invoiceStmt = $pdo->prepare("SELECT id_invoice, username, Service_location, name_product, Volume, Service_time, Status FROM invoice WHERE id_user = ? AND Status IN ('active', 'end_of_time', 'end_of_volume', 'sendedwarn', 'send_on_hold') ORDER BY time_sell DESC");
+    $invoiceStmt->execute([(string)$auth['id_user']]);
+    $invoices = $invoiceStmt->fetchAll(PDO::FETCH_ASSOC);
 
     try {
         $manager = new ManagePanel();
-        $remote = $manager->DataUser($invoice['Service_location'], $invoice['username']);
-        if (!is_array($remote) || ($remote['status'] ?? '') === 'Unsuccessful') {
-            zeusResponse(false, 'دریافت وضعیت سرویس از پنل ناموفق بود.', [], 502);
+        $servers = [];
+        foreach ($invoices as $invoice) {
+            $remote = $manager->DataUser($invoice['Service_location'], $invoice['username']);
+            if (!is_array($remote) || ($remote['status'] ?? '') === 'Unsuccessful') {
+                continue;
+            }
+            $servers[] = [
+                'id' => (string)$invoice['id_invoice'],
+                'name' => (string)$invoice['Service_location'],
+                'username' => (string)$invoice['username'],
+                'product' => (string)$invoice['name_product'],
+                'status' => (string)($remote['status'] ?? $invoice['Status']),
+                'expire' => (int)($remote['expire'] ?? 0),
+                'data_limit' => (int)($remote['data_limit'] ?? 0),
+                'used_traffic' => (int)($remote['used_traffic'] ?? 0),
+                'subscription_url' => (string)($remote['subscription_url'] ?? ''),
+                'links' => is_array($remote['links'] ?? null) ? array_values($remote['links']) : [],
+            ];
         }
-        $server = [
-            'id' => (string)$invoice['id_invoice'],
-            'name' => (string)$invoice['Service_location'],
-            'username' => (string)$invoice['username'],
-            'product' => (string)$invoice['name_product'],
-            'status' => (string)($remote['status'] ?? $invoice['Status']),
-            'expire' => (int)($remote['expire'] ?? 0),
-            'data_limit' => (int)($remote['data_limit'] ?? 0),
-            'used_traffic' => (int)($remote['used_traffic'] ?? 0),
-            'subscription_url' => (string)($remote['subscription_url'] ?? ''),
-            'links' => is_array($remote['links'] ?? null) ? array_values($remote['links']) : [],
-        ];
-        zeusResponse(true, 'لیست سرویس‌ها دریافت شد.', ['servers' => [$server], 'refreshed_at' => time()]);
+        zeusResponse(true, 'لیست سرویس‌ها دریافت شد.', ['servers' => $servers, 'refreshed_at' => time()]);
     } catch (Throwable $e) {
         error_log('[ZEUS] server sync error: ' . $e->getMessage());
         zeusResponse(false, 'خطای دریافت سرویس از پنل.', [], 502);
