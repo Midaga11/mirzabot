@@ -9,6 +9,7 @@ return [
     'marzban_panel',
     'product',
     'invoice',
+    'zeus_activation',
     'payment_report',
     'discount',
     'giftcodeconsumed',
